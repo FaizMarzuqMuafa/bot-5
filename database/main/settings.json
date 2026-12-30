@@ -1,5 +1,23 @@
 {
   "selfMode": false,
   "_lastEnergiDefault": 200,
-  "_lastEnergiPremium": -1
+  "_lastEnergiPremium": -1,
+  "contacts": {
+    "6288212949095@s.whatsapp.net": {
+      "jid": "6288212949095@s.whatsapp.net",
+      "name": "𒀱"
+    },
+    "6288231625715@s.whatsapp.net": {
+      "jid": "6288231625715@s.whatsapp.net",
+      "name": "look forward and never comeback"
+    },
+    "62884497476@s.whatsapp.net": {
+      "jid": "62884497476@s.whatsapp.net",
+      "name": "you shouldn't never leave"
+    },
+    "6285886913123@s.whatsapp.net": {
+      "jid": "6285886913123@s.whatsapp.net",
+      "name": "but you never look back"
+    }
+  }
 }
