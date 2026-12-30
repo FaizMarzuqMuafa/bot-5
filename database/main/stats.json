@@ -1,7 +1,8 @@
 {
-  "commandsExecuted": 4,
+  "commandsExecuted": 5,
   "command_menu": 2,
   "command_addown": 1,
   "command_addowner": 1,
-  "dailyResets": 1
+  "dailyResets": 1,
+  "command_swgc": 1
 }
