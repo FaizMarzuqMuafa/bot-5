@@ -23,14 +23,14 @@ import {
 //  utamakan baca object config sampai bawah
 const config = {
   owner: {
-    name: "Arthazy", // Nama owner
-    number: ["6289677587355"], // Format: 628xxx (tanpa + atau 0)
+    name: "pais", // Nama owner
+    number: ["6288212949095"], // Format: 628xxx (tanpa + atau 0)
   },
 
   session: {
-    pairingNumber: "6285752879059", // Kosongkan agar terminal meminta nomor WhatsApp saat startup
+    pairingNumber: "628867627478", // Kosongkan agar terminal meminta nomor WhatsApp saat startup
     usePairingCode: true, // true = Pairing Code, false = QR Code
-    customPairingCode: "ARTHAZYY", // Custom 8 karakter A-Z/0-9 (kosongkan "" jika ingin random bawaan WA)
+    customPairingCode: "PAISTZYY", // Custom 8 karakter A-Z/0-9 (kosongkan "" jika ingin random bawaan WA)
     folderName: "session", // Folder session di dalam ./storage
     compact: true, // true = key session digabung per tipe (folder session hanya beberapa file)
     autoClear: {
