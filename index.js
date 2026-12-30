@@ -1,416 +1,269 @@
-import path from "path";
-import fs from "fs";
-import config from "./config.js";
-import { startConnection } from "./src/connection.js";
-import {
-  messageHandler,
-  groupHandler,
-  messageUpdateHandler,
-  groupSettingsHandler,
-  handleAntiRemoveFromUpsert,
-} from "./src/handler.js";
-import { loadPlugins, pluginStore } from "./src/lib/ourin-plugins.js";
-import { initDatabase, getDatabase } from "./src/lib/ourin-database.js";
-import {
-  initScheduler,
-  loadScheduledMessages,
-  startGroupScheduleChecker,
-  startSewaChecker,
-} from "./src/lib/ourin-scheduler.js";
-import { handleAntiTagSW } from "./src/lib/ourin-group-protection.js";
-import { initSholatScheduler } from "./src/lib/ourin-sholat-scheduler.js";
-import { initNotifScheduler } from "./src/lib/ourin-notif-scheduler.js";
-import { initAutoJpmScheduler } from "./src/lib/ourin-auto-jpm.js";
-import { startMemoryMonitor } from "./src/lib/ourin-memory-monitor.js";
-import { startTempCleaner } from "./src/lib/ourin-temp-cleaner.js";
-import { startDailyPruner } from "./src/lib/ourin-data-pruner.js";
-import { preloadAssets } from "./src/lib/ourin-asset-manager.js";
-import {
-  logger,
-  c,
-  playBootSequence,
-  spinText,
-  logConnection,
-  logErrorBox,
-  divider,
-} from "./src/lib/ourin-logger.js";
+require("dotenv").config();
 
-await import("./src/lib/ourin-agent.js")
-  .then((m) => m.initializeAgent())
-  .catch(() => { });
+const fs = require("fs");
+const path = require("path");
+const { Telegraf, Markup } = require("telegraf");
 
-const LOG_NOISE = new Set([
-  "Closing",
-  "Opening",
-  "prekey",
-  "_chains",
-  "registrationId",
-  "chainKey",
-  "ephemeralKeyPair",
-  "rootKey",
-  "indexInfo",
-  "pendingPreKey",
-  "currentRatchet",
-  "baseKey",
-  "privKey",
-  "Session already",
-  "SessionEntry",
-]);
-
-function _isNoise(args) {
-  const first = typeof args[0] === "string" ? args[0] : "";
-  for (const noise of LOG_NOISE) {
-    if (first.includes(noise)) return true;
-  }
-  return false;
-}
-
-const _log = console.log;
-const _info = console.info;
-const _warn = console.warn;
-
-console.log = (...args) => {
-  if (_isNoise(args)) return;
-  _log.apply(console, args);
-};
-
-console.info = (...args) => {
-  if (_isNoise(args)) return;
-  _info.apply(console, args);
-};
-
-console.warn = (...args) => {
-  if (_isNoise(args)) return;
-  _warn.apply(console, args);
-};
-
-const startTime = Date.now();
-
-let pluginWatcher = null;
-const reloadDebounce = new Map();
-const fileStatCache = new Map();
-
-function startDevWatcher(pluginsPath) {
-  if (pluginWatcher) pluginWatcher.close();
-
-  logger.system("dev", "Hot-Reload watcher active for plugins");
-
-  pluginWatcher = fs.watch(
-    pluginsPath,
-    { recursive: true },
-    (eventType, filename) => {
-      if (!filename || !filename.endsWith(".js")) return;
-
-      const existingTimeout = reloadDebounce.get(filename);
-      if (existingTimeout) clearTimeout(existingTimeout);
-
-      const timeout = setTimeout(async () => {
-        reloadDebounce.delete(filename);
-        const fullPath = path.join(pluginsPath, filename);
-
-        if (!fs.existsSync(fullPath)) {
-          fileStatCache.delete(fullPath);
-          const pluginName = path.basename(filename, ".js");
-          const { unloadPlugin } = await import("./src/lib/ourin-plugins.js");
-          const result = unloadPlugin(pluginName);
-          if (result.success) logger.warn("plugin", `removed ${filename}`);
-          return;
-        }
-
-        try {
-          const stats = fs.statSync(fullPath);
-          const cached = fileStatCache.get(fullPath);
-          const changed =
-            !cached ||
-            cached.mtimeMs !== stats.mtimeMs ||
-            cached.size !== stats.size;
-          if (!changed) return;
-
-          fileStatCache.set(fullPath, {
-            mtimeMs: stats.mtimeMs,
-            size: stats.size,
-          });
-
-          const { hotReloadPlugin } =
-            await import("./src/lib/ourin-plugins.js");
-          const result = await hotReloadPlugin(fullPath);
-          if (!result.success) {
-            logger.error(
-              "plugin",
-              `reload failed: ${filename}: ${result.error}`,
-            );
-          }
-        } catch (error) {
-          logger.error(
-            "plugin",
-            `reload failed: ${filename}: ${error.message}`,
-          );
-        }
-      }, 500);
-
-      reloadDebounce.set(filename, timeout);
-    },
-  );
-
-  logger.debug("dev", `Monitoring directory: ${pluginsPath}`);
-}
-
-let srcWatcher = null;
-
-function startSrcWatcher(srcPath) {
-  if (srcWatcher) srcWatcher.close();
-
-  logger.system("dev", "Hot-Reload watcher active for src");
-
-  srcWatcher = fs.watch(srcPath, { recursive: true }, (eventType, filename) => {
-    if (!filename || !filename.endsWith(".js")) return;
-
-    const existingTimeout = reloadDebounce.get("src_" + filename);
-    if (existingTimeout) clearTimeout(existingTimeout);
-
-    const timeout = setTimeout(() => {
-      reloadDebounce.delete("src_" + filename);
-      const fullPath = path.join(srcPath, filename);
-      if (!fs.existsSync(fullPath)) {
-        logger.warn("dev", `src file removed: ${filename}`);
-        return;
-      }
-      logger.success("dev", `src changed: ${filename}`);
-    }, 500);
-
-    reloadDebounce.set("src_" + filename, timeout);
-  });
-
-  logger.debug("dev", `Monitoring directory: ${srcPath}`);
-}
-
-function setupAntiCrash() {
-  process.on("uncaughtException", (error, origin) => {
-    const ignoredErrors = [
-      "write EOF",
-      "ECONNRESET",
-      "EPIPE",
-      "ETIMEDOUT",
-      "ENOTFOUND",
-      "ECONNREFUSED",
-      "read ECONNRESET",
-    ];
-    const isIgnored = ignoredErrors.some(
-      (msg) => error.message?.includes(msg) || error.code === msg,
-    );
-    if (isIgnored) return;
-
-    logErrorBox("uncaught exception", error.message);
-    console.error(c.gray(error.stack));
-    logger.system("system", "Engine is still running");
-  });
-
-  process.on("unhandledRejection", (reason, promise) => {
-    logErrorBox("unhandled rejection", String(reason));
-    console.error(c.gray("Promise:"), promise);
-    logger.system("system", "Engine is still running");
-  });
-
-  process.on("warning", (warning) => {
-    logger.warn("system", `${warning.name}: ${warning.message}`);
-  });
-
-  process.on("SIGINT", async () => {
-    console.log("");
-    logger.system("system", "Received STOP signal (SIGINT)");
-    logger.info("database", "Saving data to local storage...");
-    try {
-      const db = getDatabase();
-      db.save();
-      logger.success("database", "All data successfully saved");
-    } catch (error) {
-      logger.warn("database", `save failed: ${error.message}`);
-    }
-    logger.info("system", "Engine stopped safely");
-    process.exit(0);
-  });
-
-  process.on("SIGTERM", () => {
-    console.log("");
-    logger.system("system", "Received TERMINATE signal (SIGTERM)");
-    process.exit(0);
-  });
-
-  logger.success("system", "Anti-Crash Protection is Active");
-}
-
-async function main() {
-  await playBootSequence({
-    name: config.bot?.name || "Ourin-AI",
-    version: config.bot?.version || "1.0.0",
-    developer: config.bot?.developer || "Developer",
-    mode: config.mode || "public",
-  });
-  setupAntiCrash();
-
-  const dbPath = path.join(
-    process.cwd(),
-    config.database?.path || "./database/main",
-  );
-  await initDatabase(dbPath);
-  const db = getDatabase();
-
-  await spinText("system", "Starting local asset cache server...", { tone: "accent" });
-  await preloadAssets(config.assets);
-
-  const savedMode = db.setting("botMode");
-  if (savedMode && (savedMode === "self" || savedMode === "public"))
-    config.mode = savedMode;
-  const savedPremium = db.setting("premiumUsers");
-  if (Array.isArray(savedPremium)) config.premiumUsers = savedPremium;
-  const savedBanned = db.setting("bannedUsers");
-  if (Array.isArray(savedBanned)) config.bannedUsers = savedBanned;
-
-  const pCount = Array.isArray(savedPremium) ? savedPremium.length : 0;
-  const bCount = Array.isArray(savedBanned) ? savedBanned.length : 0;
-  logger.success(
-    "database",
-    `Database initialized | Mode: ${config.mode} | Premium: ${pCount} | Banned: ${bCount}`,
-  );
-
-  const pluginsPath = path.join(process.cwd(), "plugins");
-  const pluginCount = await loadPlugins(pluginsPath);
-  logger.success("plugin", `${pluginCount} modules loaded successfully`);
-
-  if (config.dev?.enabled && config.dev?.watchPlugins)
-    startDevWatcher(pluginsPath);
-  if (config.dev?.enabled && config.dev?.watchSrc) {
-    const srcPath = path.join(process.cwd(), "src");
-    startSrcWatcher(srcPath);
-  }
-
-  initScheduler(config);
-
-  const bootTime = Date.now() - startTime;
-  logger.success("boot", `System initialized in ${bootTime}ms`);
-  divider();
-  await spinText("network", "Opening WhatsApp connection tunnel...", {
-    duration: 900,
-    tone: "accent",
-  });
-  logConnection("connecting", "Establishing session and handshake protocol");
-  console.log("");
-
-  await startConnection({
-    onRawMessage: async (msg, sock) => {
-      try {
-        const db = getDatabase();
-        await handleAntiTagSW(msg, sock, db);
-      } catch (error) { }
-    },
-
-    onMessage: async (msg, sock) => {
-      try {
-        const handlerPromise = messageHandler(msg, sock);
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Handler timeout")), 60000),
-        );
-        await Promise.race([handlerPromise, timeoutPromise]);
-      } catch (error) {
-        if (error.message !== "Handler timeout") {
-          logger.error("HANDLER", error.message);
-          if (config.dev?.debugLog) console.error(c.gray(error.stack));
-        }
-      }
-    },
-
-    onGroupUpdate: async (update, sock) => {
-      try {
-        await groupHandler(update, sock);
-      } catch (error) {
-        logger.error("GROUP", error.message);
-      }
-    },
-
-    onMessageUpdate: async (updates, sock) => {
-      try {
-        await messageUpdateHandler(updates, sock);
-      } catch (error) {
-        logger.error("MSG", error.message);
-      }
-    },
-
-    onGroupSettingsUpdate: async (update, sock) => {
-      try {
-        await groupSettingsHandler(update, sock);
-      } catch (error) {
-        logger.error("GROUP", error.message);
-      }
-    },
-
-    onStubMessage: async (msg, sock) => {
-      try {
-        const db = getDatabase();
-        await handleAntiRemoveFromUpsert(msg, sock, db);
-      } catch (error) {
-        logger.error("ANTIDELETE", error.message);
-      }
-    },
-
-    onConnectionUpdate: async (update, sock) => {
-      if (update.connection === "open") {
-        logConnection("connected", sock.user?.name || "Bot");
-        loadScheduledMessages(sock);
-        startGroupScheduleChecker(sock);
-        startSewaChecker(sock);
-        initScheduler(config, sock);
-        initAutoJpmScheduler(sock);
-        initSholatScheduler(sock);
-        initNotifScheduler(sock);
-        try {
-          const { initSahurCron } =
-            await import("./plugins/religi/autosahur.js");
-          initSahurCron(sock);
-        } catch { }
-        try {
-          startOrderPoller(sock);
-        } catch { }
-        try {
-          const { startOtpPoller: _startOtp } =
-            await import("./src/lib/ourin-otp-poller.js");
-          _startOtp(sock);
-        } catch { }
-
-        try {
-          const { getAllJadibotSessions, restartJadibotSession } =
-            await import("./src/lib/ourin-jadibot-manager.js");
-          const sessions = getAllJadibotSessions();
-          if (sessions.length > 0) {
-            logger.info("JADIBOT", `Restoring ${sessions.length} session(s)`);
-            for (const session of sessions) {
-              try {
-                await restartJadibotSession(sock, session.id);
-                await new Promise((r) => setTimeout(r, 3000));
-              } catch (e) {
-                logger.error(
-                  "JADIBOT",
-                  `Failed restore ${session.id}: ${e.message}`,
-                );
-              }
-            }
-          }
-        } catch (e) {
-          logger.error("JADIBOT", `Gagal memulihkan: ${e.message}`);
-        }
-
-        const devLabel = config.dev?.enabled ? ` ${c.yellow("• dev")}` : "";
-        startMemoryMonitor();
-        startTempCleaner();
-        startDailyPruner();
-        logger.success("ready", `All subsystems are fully operational${devLabel}`);
-        divider();
-      }
-    },
-  });
-}
-
-main().catch((error) => {
-  logErrorBox("Fatal Error", error.message);
-  console.error(c.gray(error.stack));
+const token = process.env.BOT_TOKEN;
+if (!token) {
+  console.error("BOT_TOKEN belum diisi. Jalankan START.bat dan masukkan token BotFather.");
   process.exit(1);
+}
+
+const bot = new Telegraf(token);
+const DATA_FILE = path.join(__dirname, "data.json");
+const MAX_QUEUE = 200;
+const USERNAME_RE = /^[A-Za-z0-9._]{1,30}$/;
+
+let database = {};
+try {
+  if (fs.existsSync(DATA_FILE)) {
+    database = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    if (!database || typeof database !== "object" || Array.isArray(database)) database = {};
+  }
+} catch (error) {
+  console.error("data.json tidak dapat dibaca:", error.message);
+  console.error("Buat salinan data.json lalu periksa format JSON-nya.");
+  process.exit(1);
+}
+
+const pendingInput = new Map();
+
+function saveDatabase() {
+  const temp = DATA_FILE + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(database, null, 2), "utf8");
+  fs.renameSync(temp, DATA_FILE);
+}
+
+function getQueue(userId) {
+  const key = String(userId);
+  if (!Array.isArray(database[key])) database[key] = [];
+  return database[key];
+}
+
+function mainKeyboard() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback("➕ Tambah username", "ADD")],
+    [Markup.button.callback("📋 Lihat antrean", "LIST")],
+    [Markup.button.callback("🧹 Hapus yang selesai", "CLEAR_DONE")],
+    [Markup.button.callback("ℹ️ Bantuan & keamanan", "HELP")]
+  ]);
+}
+
+function cleanUsername(value) {
+  return String(value || "").trim().replace(/^@/, "");
+}
+
+function parseUsernames(text) {
+  return String(text || "")
+    .split(/[\s,;]+/)
+    .map(cleanUsername)
+    .filter(Boolean);
+}
+
+function addUsernames(userId, rawText) {
+  const queue = getQueue(userId);
+  const candidates = parseUsernames(rawText);
+  const added = [];
+  const duplicates = [];
+  const invalid = [];
+
+  for (const username of candidates) {
+    if (!USERNAME_RE.test(username)) {
+      invalid.push(username.slice(0, 40));
+      continue;
+    }
+
+    if (queue.some(item => item.username.toLowerCase() === username.toLowerCase())) {
+      duplicates.push(username);
+      continue;
+    }
+
+    if (queue.length >= MAX_QUEUE) break;
+
+    queue.push({
+      id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      username,
+      status: "pending",
+      addedAt: new Date().toISOString(),
+      completedAt: null
+    });
+    added.push(username);
+  }
+
+  saveDatabase();
+  return { added, duplicates, invalid, count: queue.length };
+}
+
+function statusLabel(item) {
+  return item.status === "done" ? "✅ Selesai manual" : "🕒 Belum ditandai";
+}
+
+async function showList(ctx, edit = false) {
+  const queue = getQueue(ctx.from.id);
+  if (queue.length === 0) {
+    const message = "📋 Antrean masih kosong.\n\nTekan «Tambah username» untuk memasukkan target.";
+    if (edit) {
+      try { return await ctx.editMessageText(message, mainKeyboard()); }
+      catch { return await ctx.reply(message, mainKeyboard()); }
+    }
+    return ctx.reply(message, mainKeyboard());
+  }
+
+  const pending = queue.filter(x => x.status === "pending").length;
+  const done = queue.length - pending;
+  const lines = [
+    "📋 *ANTREAN INSTAGRAM*",
+    `Total: ${queue.length} · Belum ditandai: ${pending} · Selesai: ${done}`,
+    "",
+    "Pilih tombol pada username untuk membuka profil, menandai selesai secara manual, atau menghapus target."
+  ];
+
+  const rows = [];
+  for (const item of queue.slice(0, 25)) {
+    const label = item.status === "done" ? `✅ @${item.username}` : `🕒 @${item.username}`;
+    rows.push([
+      Markup.button.url(label, `https://www.instagram.com/${encodeURIComponent(item.username)}/`),
+      Markup.button.callback(item.status === "done" ? "↩️ Pending" : "✓ Selesai", `TOGGLE:${item.id}`),
+      Markup.button.callback("✖", `DELETE:${item.id}`)
+    ]);
+  }
+
+  rows.push([Markup.button.callback("⬅️ Menu", "MENU")]);
+  const text = lines.join("\n");
+
+  if (edit) {
+    try {
+      return await ctx.editMessageText(text, {
+        parse_mode: "Markdown",
+        ...Markup.inlineKeyboard(rows)
+      });
+    } catch (error) {
+      if (!String(error.description || "").includes("message is not modified")) {
+        return ctx.reply(text, { parse_mode: "Markdown", ...Markup.inlineKeyboard(rows) });
+      }
+      return;
+    }
+  }
+  return ctx.reply(text, { parse_mode: "Markdown", ...Markup.inlineKeyboard(rows) });
+}
+
+bot.start(async ctx => {
+  pendingInput.delete(ctx.from.id);
+  const queue = getQueue(ctx.from.id);
+  await ctx.reply(
+    "📸 *INSTAGRAM FOLLOW MANAGER*\n\n" +
+    "Kelola daftar username Instagram dari Telegram.\n\n" +
+    "• Tambahkan satu atau banyak username.\n" +
+    "• Buka profil dengan tombol.\n" +
+    "• Lakukan follow sendiri di Instagram.\n" +
+    "• Tandai status selesai atau hapus target.\n\n" +
+    `Username tersimpan: *${queue.length}*\n\n` +
+    "Bot ini tidak meminta password, session cookie, atau token Instagram dan tidak melakukan follow otomatis.",
+    { parse_mode: "Markdown", ...mainKeyboard() }
+  );
 });
+
+bot.command("menu", ctx => ctx.reply("Pilih menu:", mainKeyboard()));
+
+bot.action("MENU", async ctx => {
+  await ctx.answerCbQuery();
+  await ctx.reply("Menu utama:", mainKeyboard());
+});
+
+bot.action("ADD", async ctx => {
+  await ctx.answerCbQuery();
+  pendingInput.set(ctx.from.id, "add");
+  await ctx.reply(
+    "Kirim username Instagram yang ingin dimasukkan.\n\n" +
+    "Bisa satu username atau beberapa sekaligus, pisahkan dengan spasi, koma, atau baris baru.\n" +
+    "Contoh: `username1` atau `username1, username2`",
+    { parse_mode: "Markdown" }
+  );
+});
+
+bot.action("LIST", async ctx => {
+  await ctx.answerCbQuery();
+  await showList(ctx);
+});
+
+bot.action("HELP", async ctx => {
+  await ctx.answerCbQuery();
+  await ctx.reply(
+    "ℹ️ *BANTUAN & KEAMANAN*\n\n" +
+    "1. Tambahkan username melalui menu.\n" +
+    "2. Tekan tombol username untuk membuka profil Instagram.\n" +
+    "3. Follow secara manual di aplikasi atau situs Instagram.\n" +
+    "4. Kembali ke bot dan tekan «Selesai» untuk memperbarui status.\n\n" +
+    "🔐 *Keamanan:* jangan kirim cookies, password, kode OTP, atau token login ke bot. Cookie dapat memberi akses ke sesi akun. Bot ini tidak membaca atau menggunakan cookie Instagram.\n\n" +
+    "Status «Selesai» adalah catatan manual, bukan verifikasi dari Instagram.",
+    { parse_mode: "Markdown", ...mainKeyboard() }
+  );
+});
+
+bot.action("CLEAR_DONE", async ctx => {
+  await ctx.answerCbQuery();
+  const queue = getQueue(ctx.from.id);
+  const before = queue.length;
+  database[String(ctx.from.id)] = queue.filter(item => item.status !== "done");
+  saveDatabase();
+  const removed = before - database[String(ctx.from.id)].length;
+  await ctx.reply(`🧹 ${removed} target selesai dihapus dari antrean.`, mainKeyboard());
+});
+
+bot.action(/^TOGGLE:(.+)$/, async ctx => {
+  await ctx.answerCbQuery();
+  const id = ctx.match[1];
+  const queue = getQueue(ctx.from.id);
+  const item = queue.find(x => x.id === id);
+  if (!item) return ctx.reply("Target tidak ditemukan. Muat ulang antrean.");
+  item.status = item.status === "done" ? "pending" : "done";
+  item.completedAt = item.status === "done" ? new Date().toISOString() : null;
+  saveDatabase();
+  await showList(ctx, true);
+});
+
+bot.action(/^DELETE:(.+)$/, async ctx => {
+  await ctx.answerCbQuery();
+  const id = ctx.match[1];
+  const queue = getQueue(ctx.from.id);
+  const index = queue.findIndex(x => x.id === id);
+  if (index < 0) return ctx.reply("Target tidak ditemukan.");
+  const [removed] = queue.splice(index, 1);
+  saveDatabase();
+  await ctx.reply(`Target @${removed.username} dihapus.`, mainKeyboard());
+});
+
+bot.on("text", async ctx => {
+  const mode = pendingInput.get(ctx.from.id);
+  if (mode !== "add") return;
+  pendingInput.delete(ctx.from.id);
+
+  const result = addUsernames(ctx.from.id, ctx.message.text);
+  const parts = [];
+  if (result.added.length) parts.push("✅ Ditambahkan: " + result.added.map(x => "@" + x).join(", "));
+  if (result.duplicates.length) parts.push("↪️ Duplikat dilewati: " + result.duplicates.map(x => "@" + x).join(", "));
+  if (result.invalid.length) parts.push("⚠️ Format tidak valid: " + result.invalid.join(", "));
+  if (!result.added.length && !result.duplicates.length && !result.invalid.length) {
+    parts.push("Tidak ada username yang terbaca. Coba kirim username lagi.");
+  }
+  if (result.count >= MAX_QUEUE) parts.push(`Batas antrean ${MAX_QUEUE} username tercapai.`);
+
+  await ctx.reply(parts.join("\n") + `\n\nTotal antrean: ${result.count}`, mainKeyboard());
+});
+
+bot.catch((error, ctx) => {
+  console.error("Bot error:", error);
+  if (ctx) ctx.reply("Terjadi kesalahan. Coba kembali dengan /menu.").catch(() => {});
+});
+
+bot.launch()
+  .then(() => console.log("Instagram Follow Manager aktif."))
+  .catch(error => {
+    console.error("Gagal menjalankan bot:", error.message || error);
+    console.error("Periksa token BOT_TOKEN di file .env. Jika token pernah dibagikan, revoke di BotFather dan gunakan token baru.");
+    process.exit(1);
+  });
+
+process.once("SIGINT", () => bot.stop("SIGINT"));
+process.once("SIGTERM", () => bot.stop("SIGTERM"));
