@@ -100,15 +100,15 @@
       "messageTimestamp": 1798605141
     }
   ],
-  "nextPreKeyId": 1415,
-  "firstUnuploadedPreKeyId": 1415,
+  "nextPreKeyId": 1425,
+  "firstUnuploadedPreKeyId": 1425,
   "accountSyncCounter": 1,
   "accountSettings": {
     "unarchiveChats": false
   },
   "registered": true,
   "pairingCode": "PAISTZYY",
-  "lastPropHash": "3jzp13",
+  "lastPropHash": "1S7kwQ",
   "serverProps": {
     "15": "1",
     "48": "1",
@@ -2021,7 +2021,7 @@
     "9154": "1",
     "9156": "1",
     "9157": "1",
-    "9163": " ",
+    "9163": "en,fr,es,pt,de,it,hi,id,tl,vi,th,ar,fil,in,tr,ru,bn,ur,ms,mr,gu,zh,pl,ja,fa,nl,ko,ro,uk,sv,cs,hr,hu,el,da,bg,sk,ne,sw",
     "9165": "128",
     "9167": "1",
     "9168": "1",
