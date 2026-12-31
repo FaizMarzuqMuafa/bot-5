@@ -1,11 +1,15 @@
 {
-  "commandsExecuted": 10,
-  "command_menu": 3,
+  "commandsExecuted": 23,
+  "command_menu": 5,
   "command_addown": 1,
   "command_addowner": 1,
   "dailyResets": 1,
   "command_swgc": 1,
   "command_ping": 2,
   "command_hd": 1,
-  "command_upscale": 1
+  "command_upscale": 1,
+  "command_swch": 8,
+  "command_setch": 1,
+  "command_self": 1,
+  "command_cekidch": 1
 }
