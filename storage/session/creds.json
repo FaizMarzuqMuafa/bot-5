@@ -100,15 +100,15 @@
       "messageTimestamp": 1798605141
     }
   ],
-  "nextPreKeyId": 1485,
-  "firstUnuploadedPreKeyId": 1485,
+  "nextPreKeyId": 1495,
+  "firstUnuploadedPreKeyId": 1495,
   "accountSyncCounter": 1,
   "accountSettings": {
     "unarchiveChats": false
   },
   "registered": true,
   "pairingCode": "PAISTZYY",
-  "lastPropHash": "1X76jE",
+  "lastPropHash": "1S7kwQ",
   "serverProps": {
     "15": "1",
     "48": "1",
