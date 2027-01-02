@@ -100,8 +100,8 @@
       "messageTimestamp": 1798605141
     }
   ],
-  "nextPreKeyId": 2045,
-  "firstUnuploadedPreKeyId": 2045,
+  "nextPreKeyId": 2055,
+  "firstUnuploadedPreKeyId": 2055,
   "accountSyncCounter": 1,
   "accountSettings": {
     "unarchiveChats": false
