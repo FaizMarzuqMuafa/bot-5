@@ -100,8 +100,8 @@
       "messageTimestamp": 1798605141
     }
   ],
-  "nextPreKeyId": 2015,
-  "firstUnuploadedPreKeyId": 2015,
+  "nextPreKeyId": 2025,
+  "firstUnuploadedPreKeyId": 2025,
   "accountSyncCounter": 1,
   "accountSettings": {
     "unarchiveChats": false
@@ -8403,6 +8403,6 @@
     }
   ],
   "platform": "smba",
-  "lastAccountSyncTimestamp": 1798605172,
+  "lastAccountSyncTimestamp": 1798869146,
   "myAppStateKeyId": "AAAAAMkp"
 }
