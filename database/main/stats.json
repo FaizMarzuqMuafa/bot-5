@@ -1,5 +1,5 @@
 {
-  "commandsExecuted": 27,
+  "commandsExecuted": 28,
   "command_menu": 5,
   "command_addown": 1,
   "command_addowner": 1,
@@ -12,5 +12,6 @@
   "command_setch": 1,
   "command_self": 1,
   "command_cekidch": 1,
-  "command_cekid": 2
+  "command_cekid": 2,
+  "command_tt": 1
 }
